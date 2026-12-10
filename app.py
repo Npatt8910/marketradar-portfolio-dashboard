@@ -37,17 +37,61 @@ def indicators(df):
     for p in [5,20]: d[f'Target_{p}D']=c.shift(-p)/c-1
     return d
 
-def risk_score(d):
-    x=d.iloc[-1]
-    vol=np.clip((x.Vol_20D-.20)/.80*100,0,100)
-    dd=np.clip(abs(min(x.Drawdown,0))/.60*100,0,100)
-    atr=np.clip((x.ATR_Pct-.015)/.10*100,0,100)
-    vr=x.Volume_Ratio
-    liq=np.clip((1/max(vr,.05)-.5)/4*100,0,100) if np.isfinite(vr) else 0
-    rv=x.RSI_14; rw=100 if rv>=80 or rv<=20 else (50 if rv>=70 or rv<=30 else 0)
-    tw=100 if x.Close<x.SMA_50<x.SMA_200 else (50 if x.Close<x.SMA_50 else 0)
-    return .30*vol+.25*dd+.15*atr+.10*liq+.10*rw+.10*tw
 
+def risk_score(d):
+    x = d.iloc[-1]
+    # Each component is included only when sufficient
+    # price history exists to calculate it.
+    components = {}
+    if pd.notna(x.Vol_20D):
+        components["volatility"] = np.clip(
+            (x.Vol_20D - 0.20) / 0.80 * 100, 0, 100
+        )    
+    if pd.notna(x.Drawdown):
+        components["drawdown"] = np.clip(
+            abs(min(x.Drawdown, 0)) / 0.60 * 100, 0, 100
+        )
+    if pd.notna(x.ATR_Pct):
+        components["atr"] = np.clip(
+            (x.ATR_Pct - 0.015) / 0.10 * 100, 0, 100
+        )
+    if pd.notna(x.Volume_Ratio) and x.Volume_Ratio > 0:
+        components["liquidity"] = np.clip(
+            (1 / max(x.Volume_Ratio, 0.05) - 0.5) / 4 * 100,
+            0, 100
+        )
+    if pd.notna(x.RSI_14):
+        rv = x.RSI_14
+        components["rsi"] = (
+            100 if rv >= 80 or rv <= 20
+            else 50 if rv >= 70 or rv <= 30
+            else 0
+        )
+    if pd.notna(x.SMA_50):
+        if pd.notna(x.SMA_200):
+            trend = (
+                100 if x.Close < x.SMA_50 < x.SMA_200
+                else 50 if x.Close < x.SMA_50
+                else 0
+            )
+        else:
+            trend = 50 if x.Close < x.SMA_50 else 0
+        components["trend"] = trend
+    weights = {
+        "volatility": 0.30,
+        "drawdown": 0.25,
+        "atr": 0.15,
+        "liquidity": 0.10,
+        "rsi": 0.10,
+        "trend": 0.10
+    }
+    available_weight = sum(weights[k] for k in components)
+    if available_weight == 0:
+        return np.nan
+
+    return sum(
+        components[k] * weights[k] for k in components
+    ) / available_weight
 def forecasts(d):
     out={}
     for horizon in [5,20]:
@@ -62,16 +106,40 @@ def forecasts(d):
         out[horizon]=float(model.predict(latest[FEATURES].iloc[[-1]])[0])
     return out
 
-@st.cache_data(ttl=900,show_spinner=False)
+
+@st.cache_data(ttl=900, show_spinner=False)
 def load_history(ticker):
-    frame=yf.download(ticker,period='5y',interval='1d',auto_adjust=True,progress=False,threads=False)
-    if frame.empty: raise ValueError('No market data returned')
-    if isinstance(frame.columns,pd.MultiIndex): frame.columns=frame.columns.get_level_values(0)
-    if not {'Open','High','Low','Close','Volume'}.issubset(frame.columns): raise ValueError('Missing price columns')
-    frame=frame[['Open','High','Low','Close','Volume']].dropna(subset=['Close']).copy()
-    if len(frame)<65: raise ValueError('Insufficient price history (at least 65 trading days required)')
-    frame.index=pd.to_datetime(frame.index).tz_localize(None) if frame.index.tz is not None else pd.to_datetime(frame.index)
+    frame = yf.download(
+        ticker,
+        period="5y",
+        interval="1d",
+        auto_adjust=True,
+        progress=False,
+        threads=False
+    )
+    if frame.empty:
+        raise ValueError("No market data returned. Check the ticker symbol.")
+    if isinstance(frame.columns, pd.MultiIndex):
+        frame.columns = frame.columns.get_level_values(0)
+    required = {"Open", "High", "Low", "Close", "Volume"}
+    if not required.issubset(frame.columns):
+        raise ValueError("Missing required market data columns.")
+    frame = frame[["Open", "High", "Low", "Close", "Volume"]].copy()
+    frame.index = pd.to_datetime(frame.index)
+    if frame.index.tz is not None:
+        frame.index = frame.index.tz_localize(None)
+    frame = frame.sort_index()
+    frame = frame[~frame.index.duplicated(keep="last")]
+    frame = frame.dropna(subset=["Close"])
+    frame = frame[np.isfinite(frame["Close"])]
+    frame = frame[frame["Close"] > 0]
+    # Two closing prices are the minimum needed to calculate a return.
+    if len(frame) < 2:
+        raise ValueError(
+            "Insufficient price data. At least 2 trading days are required."
+        )
     return frame
+
 
 @st.cache_data(ttl=3600,show_spinner=False)
 def cached_forecasts(ticker):
@@ -150,6 +218,19 @@ if len(returns)>=30:
     sharpe=ann/vol if vol>0 else np.nan
     tail=portfolio_returns[portfolio_returns<=portfolio_returns.quantile(.05)]
     st.subheader('Historical portfolio risk (constant-current-weight proxy)')
+    
+st.caption(
+    "Indicator availability varies by ticker. "
+    "Newer listings may have limited technical history. "
+    "Missing indicators are not treated as zero risk."
+)
+for ticker, history in histories.items():
+    if len(history) < 65:
+        st.info(
+            f"{ticker}: Only {len(history)} trading days of "
+            "price history are available. Some long-term "
+            "indicators and portfolio statistics may be unavailable."
+        )
     cols=st.columns(5)
     for col,label,value in zip(cols,['Annualized return','Annualized volatility','Sharpe (rf=0)','Maximum drawdown','Daily historical VaR 95%'],[f'{ann:.1%}',f'{vol:.1%}',f'{sharpe:.2f}',f'{max_drawdown(portfolio_returns):.1%}',f'{var95(portfolio_returns):.1%}']):col.metric(label,value)
     st.caption('These are historical estimates using current portfolio weights rebalanced daily, not your actual historical account returns. VaR is a daily return-loss threshold, not a maximum possible loss.')
@@ -165,8 +246,8 @@ if len(returns)>=30:
 else:st.warning('Not enough overlapping history for portfolio-level risk and Monte Carlo charts.')
 st.subheader('Technical research and observed risk monitor')
 research=[]
-for ticker,history in histories.items():
-    d=indicators(history);x=d.iloc[-1]
+for ticker,history in histories.items():  
+    d = indicators(histories[selected])max_days = max(2, min(1000, len(d)))lookback = st.slider("Chart trading days",min_value=2,max_value=max_days,value=min(252, max_days))
     research.append({'Ticker':ticker,'RSI (14)':x.RSI_14,'MACD':x.MACD,'20D volatility %':x.Vol_20D*100,'Observed risk score (0–100)':risk_score(d)})
 research=pd.DataFrame(research)
 st.dataframe(research.style.format({'RSI (14)':'{:.1f}','MACD':'{:.2f}','20D volatility %':'{:.1f}','Observed risk score (0–100)':'{:.1f}'}),hide_index=True,use_container_width=True)
