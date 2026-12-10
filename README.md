@@ -1,23 +1,5 @@
 # Public Portfolio Research Dashboard
 
-Adapted from the attached **Advanced Multi-Stock Research, Risk & Prediction Dashboard** notebook.
-
-## Run locally
-
-1. Install Python 3.10+.
-2. Open a terminal in this folder.
-3. Run `pip install -r requirements.txt`.
-4. Run `streamlit run app.py`.
-
-## Publish a link with Streamlit Community Cloud
-
-1. Create a GitHub repository and upload `app.py` and `requirements.txt` to its root.
-2. Visit https://share.streamlit.io/ and sign in.
-3. Select **Create app**, choose the repository, branch and `app.py` as the main file.
-4. Deploy. Share the resulting public URL.
-
-A public repository means the application code is public. Do not put passwords, API keys, or client data in source files.
-
 ## What the app includes
 
 - Editable public holdings intake form (ticker, shares, average cost per share)
